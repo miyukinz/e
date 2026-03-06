@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple JS Battle Royale</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #222; font-family: sans-serif; }
+        canvas { display: block; background: #354a21; cursor: crosshair; }
+        #ui {
+            position: absolute; top: 10px; left: 10px; color: white;
+            text-shadow: 2px 2px 2px black; pointer-events: none;
+        }
+        #msg {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: gold; font-size: 48px; font-weight: bold; text-align: center; display: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div>HP: <span id="hp">100</span> | 弾薬: <span id="ammo">30</span></div>
+    <div>生存数: <span id="alive">0</span></div>
+    <div>エリア縮小まで: <span id="zoneTimer">--</span></div>
+</div>
+<div id="msg">WINNER WINNER!</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+/**
+ * ゲーム設定
+ */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const WORLD_SIZE = 2000; // マップの広さ
+let aliveCount = 0;
+
+// プレイヤー
+const player = {
+    x: 1000, y: 1000, size: 20, color: '#3498db',
+    speed: 4, hp: 100, maxHp: 100, ammo: 30,
+    vx: 0, vy: 0, angle: 0
+};
+
+// 入力管理
+const keys = {};
+const mouse = { x: 0, y: 0, down: false };
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+window.addEventListener('mousedown', () => mouse.down = true);
+window.addEventListener('mouseup', () => mouse.down = false);
+
+// ゲームオブジェクト
+let bullets = [];
+let enemies = [];
+let items = [];
+let walls = [];
+let zone = { x: WORLD_SIZE/2, y: WORLD_SIZE/2, r: WORLD_SIZE * 0.8, targetR: WORLD_SIZE * 0.8 };
+let frameCount = 0;
+
+// 初期化
+function init() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    // 壁の生成
+    for(let i=0; i<15; i++) {
+        walls.push({
+            x: Math.random() * WORLD_SIZE, y: Math.random() * WORLD_SIZE,
+            w: 50 + Math.random() * 150, h: 50 + Math.random() * 150
+        });
+    }
+
+    // 敵の生成
+    for(let i=0; i<15; i++) {
+        enemies.push({
+            x: Math.random() * WORLD_SIZE, y: Math.random() * WORLD_SIZE,
+            size: 20, color: '#e74c3c', hp: 50, speed: 2,
+            lastShot: 0
+        });
+    }
+
+    // アイテムの生成
+    for(let i=0; i<20; i++) {
+        items.push({
+            x: Math.random() * WORLD_SIZE, y: Math.random() * WORLD_SIZE,
+            type: Math.random() > 0.5 ? 'hp' : 'ammo'
+        });
+    }
+}
+
+/**
+ * メインループ
+ */
+function update() {
+    if (player.hp <= 0) {
+        document.getElementById('msg').innerText = "GAME OVER";
+        document.getElementById('msg').style.display = "block";
+        return;
+    }
+
+    // 移動処理
+    if (keys['ArrowUp'] || keys['KeyW']) player.y -= player.speed;
+    if (keys['ArrowDown'] || keys['KeyS']) player.y += player.speed;
+    if (keys['ArrowLeft'] || keys['KeyA']) player.x -= player.speed;
+    if (keys['ArrowRight'] || keys['KeyD']) player.x += player.speed;
+
+    // カメラ位置（プレイヤーを中心に）
+    const camX = player.x - canvas.width / 2;
+    const camY = player.y - canvas.height / 2;
+
+    // 射撃
+    if (mouse.down && player.ammo > 0 && frameCount % 10 === 0) {
+        const angle = Math.atan2(mouse.y - canvas.height/2, mouse.x - canvas.width/2);
+        bullets.push({ x: player.x, y: player.y, angle: angle, speed: 10, owner: 'player', life: 100 });
+        player.ammo--;
+    }
+
+    // エリア縮小ロジック
+    if (frameCount % 600 === 0) {
+        zone.targetR *= 0.7;
+    }
+    if (zone.r > zone.targetR) zone.r -= 0.2;
+
+    // ダメージ判定（エリア外）
+    const distToCenter = Math.hypot(player.x - zone.x, player.y - zone.y);
+    if (distToCenter > zone.r) player.hp -= 0.1;
+
+    // 弾の移動
+    bullets.forEach((b, i) => {
+        b.x += Math.cos(b.angle) * b.speed;
+        b.y += Math.sin(b.angle) * b.speed;
+        b.life--;
+        if (b.life <= 0) bullets.splice(i, 1);
+    });
+
+    // 敵AI
+    enemies.forEach((en, i) => {
+        const d = Math.hypot(player.x - en.x, player.y - en.y);
+        if (d < 400) {
+            // プレイヤーに近づく
+            en.x += (player.x - en.x) / d * en.speed;
+            en.y += (player.y - en.y) / d * en.speed;
+            // 射撃
+            if (frameCount % 60 === 0) {
+                bullets.push({
+                    x: en.x, y: en.y, 
+                    angle: Math.atan2(player.y - en.y, player.x - en.x),
+                    speed: 7, owner: 'enemy', life: 100
+                });
+            }
+        }
+        
+        // 弾との当たり判定
+        bullets.forEach((b, bi) => {
+            if (b.owner === 'player' && Math.hypot(b.x - en.x, b.y - en.y) < en.size) {
+                en.hp -= 20;
+                bullets.splice(bi, 1);
+            }
+        });
+
+        if (en.hp <= 0) enemies.splice(i, 1);
+    });
+
+    // プレイヤーと弾の当たり判定
+    bullets.forEach((b, bi) => {
+        if (b.owner === 'enemy' && Math.hypot(b.x - player.x, b.y - player.y) < player.size) {
+            player.hp -= 10;
+            bullets.splice(bi, 1);
+        }
+    });
+
+    // アイテム取得
+    items.forEach((it, i) => {
+        if (Math.hypot(it.x - player.x, it.y - player.y) < 30) {
+            if (it.type === 'hp') player.hp = Math.min(player.maxHp, player.hp + 30);
+            else player.ammo += 20;
+            items.splice(i, 1);
+        }
+    });
+
+    aliveCount = enemies.length + 1;
+    if (aliveCount === 1) {
+        document.getElementById('msg').style.display = "block";
+    }
+
+    draw(camX, camY);
+    updateUI();
+    frameCount++;
+    requestAnimationFrame(update);
+}
+
+/**
+ * 描画
+ */
+function draw(camX, camY) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.translate(-camX, -camY);
+
+    // 背景（グリッド）
+    ctx.strokeStyle = "rgba(255,255,255,0.1)";
+    for(let i=0; i<=WORLD_SIZE; i+=100) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, WORLD_SIZE); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(WORLD_SIZE, i); ctx.stroke();
+    }
+
+    // 壁
+    ctx.fillStyle = "#555";
+    walls.forEach(w => ctx.fillRect(w.x, w.y, w.w, w.h));
+
+    // アイテム
+    items.forEach(it => {
+        ctx.fillStyle = it.type === 'hp' ? '#2ecc71' : '#f1c40f';
+        ctx.beginPath(); ctx.arc(it.x, it.y, 10, 0, Math.PI*2); ctx.fill();
+    });
+
+    // エリア（毒ガス）
+    ctx.strokeStyle = "rgba(231, 76, 60, 0.5)";
+    ctx.lineWidth = 10;
+    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.r, 0, Math.PI*2); ctx.stroke();
+    
+    // 毒ガス外の暗転
+    ctx.fillStyle = "rgba(231, 76, 60, 0.2)";
+    ctx.rect(0, 0, WORLD_SIZE, WORLD_SIZE);
+    ctx.arc(zone.x, zone.y,
